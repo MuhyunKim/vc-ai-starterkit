@@ -8,7 +8,7 @@ LLM 을 부르지 않는다. 하루 1회만 네트워크를 본다. 실패해도
   python3 tools/improve_check.py --force   오늘 이미 봤어도 다시 본다
   python3 tools/improve_check.py --source-file 파일   (시험용) 네트워크 대신 파일 글에서 모델 id 를 뽑는다
 """
-import datetime, json, os, re, shutil, subprocess, sys, urllib.request
+import datetime, json, os, re, shutil, subprocess, sys, urllib.parse, urllib.request
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ST = os.path.join(ROOT, '.improve', 'state.json')
 API = 'https://api.anthropic.com/v1/models?limit=1000'
@@ -39,16 +39,30 @@ def ids_from_text(t):
             found.add(m)
     return found
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None  # 키를 실은 요청은 다른 주소로 따라가지 않는다
+
 def get(url, headers=None):
-    """curl 우선(맥 시스템 인증서 사용) · 없으면 urllib. 헤더는 표준입력으로 넘긴다(키가 프로세스 목록에 안 보이게)."""
+    """curl 우선(맥 시스템 인증서 사용) · 없으면 urllib. 헤더는 표준입력으로 넘긴다(키가 프로세스 목록에 안 보이게).
+    키(x-api-key)를 실은 요청은 https 만 · 리다이렉트를 따라가지 않는다(키가 다른 주소로 새지 않게)."""
+    secret = bool(headers and 'x-api-key' in {k.lower() for k in headers})
     headers = {**UA, **(headers or {})}
+    for k, v in headers.items():
+        if re.search(r'["\\\r\n]', f'{k}{v}'):
+            raise ValueError(f'헤더 값에 쓸 수 없는 글자: {k}')
+    if secret and not url.startswith('https://'):
+        raise ValueError('키를 실은 요청은 https 만')
     if shutil.which('curl'):
         cfg = ''.join(f'header = "{k}: {v}"\n' for k, v in headers.items())
-        r = subprocess.run(['curl', '-fsSL', '--max-time', '8', '-K', '-', url], input=cfg, capture_output=True, text=True)
+        cmd = ['curl', '-fsS', '--max-time', '8', '--proto', '=https']
+        cmd += ['--max-redirs', '0'] if secret else ['-L', '--proto-redir', '=https']
+        r = subprocess.run(cmd + ['-K', '-', url], input=cfg, capture_output=True, text=True)
         if r.returncode != 0:
             raise OSError(f'curl {r.returncode} {r.stderr.strip()[:80]}')
         return r.stdout
-    return urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=8).read().decode('utf-8', 'ignore')
+    opener = urllib.request.build_opener(_NoRedirect) if secret else urllib.request.build_opener()
+    return opener.open(urllib.request.Request(url, headers=headers), timeout=8).read().decode('utf-8', 'ignore')
 
 def fetch():
     if SRC:
@@ -59,7 +73,7 @@ def fetch():
         while url:
             d = json.loads(get(url, {'x-api-key': key, 'anthropic-version': '2023-06-01'}))
             ids |= {m['id'] for m in d.get('data', [])}
-            url = f"{API}&after_id={d['last_id']}" if d.get('has_more') else None
+            url = f"{API}&after_id={urllib.parse.quote(str(d['last_id']), safe='')}" if d.get('has_more') else None
         return ids, 'models API'
     return ids_from_text(get(DOC)), '모델 문서 페이지'
 
