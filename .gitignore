@@ -1,0 +1,9 @@
+# 개인 업무 기록은 저장소에 올리지 않는다
+.work/원장-*.md
+.work/handoffs/*.md
+.improve/
+.env*
+.DS_Store
+__pycache__/
+*.pyc
+node_modules/
